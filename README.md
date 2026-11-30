@@ -1,0 +1,1 @@
+# practice_SAT_by_domain
