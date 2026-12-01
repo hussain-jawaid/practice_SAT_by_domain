@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 const LETTERS = ['A', 'B', 'C', 'D'];
 const DIFFICULTIES = ['Easy', 'Medium', 'Hard'];
 const MODULE_SECONDS = 60;
+const ALL_DOMAINS = 'All domains';
 
 function formatTime(seconds) {
   const safe = Math.max(0, seconds);
@@ -75,14 +76,13 @@ function makeModule(questions, name) {
     name,
     questions,
     answers: Array(questions.length).fill(null),
-    checked: Array(questions.length).fill(false),
     flags: Array(questions.length).fill(false),
     eliminated: questions.map(() => []),
     seconds: questions.length * MODULE_SECONDS,
   };
 }
 
-function sampleAdaptive(pool, count, distribution, usedIds) {
+function sampleAdaptive(pool, count, distribution, usedIds, requiredDomains = []) {
   const portions = distribution.map((share) => Math.floor(count * share));
   let remainder = count - portions.reduce((sum, item) => sum + item, 0);
   const remainderOrder = [1, 0, 2];
@@ -93,16 +93,30 @@ function sampleAdaptive(pool, count, distribution, usedIds) {
     position = (position + 1) % remainderOrder.length;
   }
   const result = [];
-  let shortfall = 0;
+  requiredDomains.forEach((domain) => {
+    if (result.length >= count) return;
+    const question = shuffle(pool.filter(
+      (item) => item.domain === domain && !usedIds.has(item.id),
+    ))[0];
+    if (question) {
+      usedIds.add(question.id);
+      result.push(question);
+    }
+  });
+  let remainingCount = count - result.length;
   DIFFICULTIES.forEach((difficulty, index) => {
+    if (remainingCount === 0) return;
+    const alreadyChosen = result.filter((question) => question.difficulty === difficulty).length;
     const candidates = shuffle(pool.filter(
       (question) => question.difficulty === difficulty && !usedIds.has(question.id),
     ));
-    const chosen = candidates.slice(0, portions[index]);
+    const target = Math.min(remainingCount, Math.max(0, portions[index] - alreadyChosen));
+    const chosen = candidates.slice(0, target);
     chosen.forEach((question) => usedIds.add(question.id));
     result.push(...chosen);
-    shortfall += portions[index] - chosen.length;
+    remainingCount -= chosen.length;
   });
+  const shortfall = count - result.length;
   if (shortfall > 0) {
     const remaining = shuffle(pool.filter((question) => !usedIds.has(question.id))).slice(0, shortfall);
     remaining.forEach((question) => usedIds.add(question.id));
@@ -124,8 +138,6 @@ export default function App() {
   const [section, setSection] = useState('');
   const [domain, setDomain] = useState('');
   const [skill, setSkill] = useState('All skills');
-  const [mode, setMode] = useState('adaptive');
-  const [difficulty, setDifficulty] = useState('All');
   const [questionCount, setQuestionCount] = useState(20);
   const [screen, setScreen] = useState('setup');
   const [quiz, setQuiz] = useState(null);
@@ -154,16 +166,21 @@ export default function App() {
   const sections = catalog?.sections ?? [];
   const activeSection = sections.find((item) => item.id === section);
   const activeDomain = activeSection?.domains.find((item) => item.name === domain);
+  const isAllDomains = domain === ALL_DOMAINS;
   const availableSkills = activeDomain?.skills ?? [];
-  const bankCount = activeDomain?.count ?? 0;
+  const bankCount = isAllDomains ? activeSection?.count ?? 0 : activeDomain?.count ?? 0;
   const selectedSkill = availableSkills.find((item) => item.name === skill);
   const selectedSkillCount = selectedSkill?.count ?? bankCount;
-  const skillDifficultyCounts = selectedSkill?.difficultyCounts ?? activeDomain?.difficultyCounts;
-  const questionLimit = mode === 'adaptive' || difficulty === 'All'
-    ? selectedSkillCount
-    : skillDifficultyCounts?.[difficulty] ?? 0;
-  const minimumCount = mode === 'adaptive' && questionLimit > 1 ? 2 : Math.min(2, questionLimit);
-  const selectedCount = Math.max(minimumCount, Math.min(questionLimit, Math.floor(Number(questionCount) || minimumCount)));
+  const questionLimit = selectedSkillCount;
+  const minimumCount = isAllDomains
+    ? Math.max(2, activeSection?.domains.length ?? 0)
+    : 2;
+  const selectedCount = questionLimit
+    ? Math.min(questionLimit, Math.max(minimumCount, Math.floor(Number(questionCount) || minimumCount)))
+    : 0;
+  const selectionLabel = isAllDomains
+    ? `${activeSection?.name ?? section} · ${ALL_DOMAINS}`
+    : domain;
 
   useEffect(() => {
     if (screen !== 'quiz' || confirmation) return undefined;
@@ -197,17 +214,20 @@ export default function App() {
           ? { ...item, timeExpired: expired, secondsSpent: item.seconds - secondsLeft }
           : item
       ));
-      if (current.mode === 'adaptive' && current.moduleIndex === 0) {
+      if (current.moduleIndex === 0) {
         const firstModule = modules[0];
         const route = countCorrect(firstModule) / firstModule.questions.length >= 0.6
           ? 'harder'
           : 'easier';
         const usedIds = new Set(current.usedIds);
+        const coveredDomains = new Set(firstModule.questions.map((question) => question.domain));
+        const requiredDomains = current.requiredDomains.filter((domain) => !coveredDomains.has(domain));
         const secondQuestions = sampleAdaptive(
           current.pool,
           current.secondModuleCount,
           route === 'harder' ? [0.1, 0.4, 0.5] : [0.5, 0.4, 0.1],
           usedIds,
+          requiredDomains,
         );
         return { ...current, modules: [...modules, makeModule(secondQuestions, 'Module 2')], route, usedIds };
       }
@@ -215,7 +235,7 @@ export default function App() {
     });
     setScreen((currentScreen) => {
       if (currentScreen !== 'quiz') return currentScreen;
-      return quiz?.mode === 'adaptive' && quiz.moduleIndex === 0 ? 'break' : 'results';
+      return quiz?.moduleIndex === 0 ? 'break' : 'results';
     });
     setTimeUp(false);
   }, [quiz, secondsLeft]);
@@ -225,55 +245,61 @@ export default function App() {
   }, [timeUp, screen, finishModule]);
 
   const startQuiz = async () => {
-    if (!activeDomain) return;
+    if (!activeSection || !domain) return;
     setLoading(true);
     setError('');
     try {
       let pool;
       let imageBank = null;
+      const selectedDomains = isAllDomains
+        ? activeSection.domains
+        : activeSection.domains.filter((item) => item.name === domain);
+      const selectedDomainNames = new Set(selectedDomains.map((item) => item.name));
       if (section === 'math') {
         const mathMeta = await fetch('/data/math/index.json');
         if (!mathMeta.ok) throw new Error(`Could not load Math question details (${mathMeta.status}).`);
         const metadata = await mathMeta.json();
         pool = metadata.questions.filter((question) => (
-          question.domain === domain && (skill === 'All skills' || question.skill === skill)
+          selectedDomainNames.has(question.domain) && (skill === 'All skills' || question.skill === skill)
         ));
-        const slug = activeDomain.file;
-        const imageResponse = await fetch(`/data/math/${slug}-questions.json`);
-        if (!imageResponse.ok) throw new Error(`Could not load Math questions (${imageResponse.status}).`);
-        imageBank = await imageResponse.json();
+        const imageBanks = await Promise.all(selectedDomains.map(async (item) => {
+          const response = await fetch(`/data/math/${item.file}-questions.json`);
+          if (!response.ok) throw new Error(`Could not load Math questions (${response.status}).`);
+          return response.json();
+        }));
+        imageBank = Object.assign({}, ...imageBanks);
         pool = pool.map((question) => ({ ...question, ...imageBank[question.id] }));
       } else {
         const response = await fetch('/data/sat_reading_and_writing_database.json');
         if (!response.ok) throw new Error(`Could not load Reading and Writing questions (${response.status}).`);
         const database = await response.json();
         pool = database.questions.filter((question) => (
-          question.domain === domain && (skill === 'All skills' || question.skill === skill)
+          selectedDomainNames.has(question.domain) && (skill === 'All skills' || question.skill === skill)
         ));
       }
 
-      const filteredPool = mode === 'mixed' && difficulty !== 'All'
-        ? pool.filter((question) => question.difficulty === difficulty)
-        : pool;
-      if (filteredPool.length < minimumCount) {
-        throw new Error('There are not enough questions for these settings. Choose a different skill or difficulty.');
+      if (pool.length < minimumCount) {
+        throw new Error('There are not enough questions for these settings. Choose a different skill or domain.');
       }
-      const count = Math.min(selectedCount, filteredPool.length);
+      const count = Math.min(selectedCount, pool.length);
       const usedIds = new Set();
-      let modules;
-      if (mode === 'adaptive') {
-        const firstCount = Math.ceil(count / 2);
-        const firstQuestions = sampleAdaptive(pool, firstCount, [0.2, 0.6, 0.2], usedIds);
-        modules = [makeModule(firstQuestions, 'Module 1')];
-      } else {
-        modules = [makeModule(shuffle(filteredPool).slice(0, count), '')];
-      }
+      const firstCount = Math.ceil(count / 2);
+      const requiredDomains = isAllDomains ? shuffle([...selectedDomainNames]) : [];
+      const firstRequiredDomains = requiredDomains.slice(0, firstCount);
+      const firstQuestions = sampleAdaptive(
+        pool,
+        firstCount,
+        [0.2, 0.6, 0.2],
+        usedIds,
+        firstRequiredDomains,
+      );
+      const modules = [makeModule(firstQuestions, 'Module 1')];
       setMathImages(imageBank);
       setMathExplanations(null);
       setQuiz({
-        mode,
         domain,
         section,
+        requiredDomains,
         pool,
         usedIds: [...usedIds],
         modules,
@@ -303,8 +329,6 @@ export default function App() {
   const currentModule = quiz?.modules[quiz.moduleIndex];
   const currentQuestion = currentModule?.questions[questionIndex];
   const currentAnswer = currentModule?.answers[questionIndex] ?? null;
-  const currentChecked = Boolean(currentModule?.checked[questionIndex]);
-  const correctNow = currentQuestion ? isCorrect(currentQuestion, currentAnswer) : false;
   const answeredCount = currentModule?.answers.filter((answer) => answer !== null).length ?? 0;
 
   const updateModule = (updater) => {
@@ -342,12 +366,6 @@ export default function App() {
     return { ...module, flags };
   });
 
-  const markChecked = () => updateModule((module) => {
-    const checked = [...module.checked];
-    checked[questionIndex] = true;
-    return { ...module, checked };
-  });
-
   const submitCurrentModule = () => {
     const uncompleted = currentModule.answers.filter((answer) => answer === null || answer === '').length;
     const flagged = currentModule.flags.filter(Boolean).length;
@@ -368,15 +386,21 @@ export default function App() {
   };
 
   const loadExplanations = useCallback(async () => {
-    if (quiz?.section !== 'math' || mathExplanations || !activeDomain?.file) return;
+    if (quiz?.section !== 'math' || mathExplanations || !activeSection) return;
     try {
-      const response = await fetch(`/data/math/${activeDomain.file}-explanations.json`);
-      if (!response.ok) throw new Error(`Could not load Math explanations (${response.status}).`);
-      setMathExplanations(await response.json());
+      const explanationDomains = quiz.domain === ALL_DOMAINS
+        ? activeSection.domains
+        : activeSection.domains.filter((item) => item.name === quiz.domain);
+      const explanationBanks = await Promise.all(explanationDomains.map(async (item) => {
+        const response = await fetch(`/data/math/${item.file}-explanations.json`);
+        if (!response.ok) throw new Error(`Could not load Math explanations (${response.status}).`);
+        return response.json();
+      }));
+      setMathExplanations(Object.assign({}, ...explanationBanks));
     } catch (cause) {
       setError(cause.message || 'Math explanations could not be loaded.');
     }
-  }, [quiz?.section, mathExplanations, activeDomain?.file]);
+  }, [quiz?.section, quiz?.domain, mathExplanations, activeSection]);
 
   useEffect(() => {
     if (screen === 'results') loadExplanations();
@@ -431,16 +455,18 @@ export default function App() {
     setSkill('All skills');
     setError('');
   };
+  const chooseDomain = (nextDomain, count) => {
+    setDomain(nextDomain);
+    setSkill('All skills');
+    const nextMinimumCount = nextDomain === ALL_DOMAINS
+      ? Math.max(2, activeSection?.domains.length ?? 0)
+      : 2;
+    setQuestionCount(Math.min(count, Math.max(nextMinimumCount, Number(questionCount) || nextMinimumCount)));
+    setError('');
+  };
   const chooseSkill = (nextSkill, count) => {
-    const skillStats = availableSkills.find((item) => item.name === nextSkill);
-    const nextLimit = mode === 'mixed' && difficulty !== 'All'
-      ? skillStats
-        ? skillStats.difficultyCounts?.[difficulty] ?? 0
-        : activeDomain?.difficultyCounts?.[difficulty] ?? 0
-      : count;
     setSkill(nextSkill);
-    setQuestionCount(Math.min(Number(questionCount) || 20, nextLimit));
-    if (mode === 'adaptive' && count < 2) setMode('mixed');
+    setQuestionCount(Math.min(count, Math.max(2, Number(questionCount) || 20)));
   };
 
   if (catalogError) {
@@ -452,7 +478,7 @@ export default function App() {
     return (
       <main className="exam">
         <header className="exam-header">
-          <div className="exam-title"><strong>{currentQuestion.skill}</strong><span>{domain}{currentModule.name ? ` · ${currentModule.name}` : ''}</span></div>
+          <div className="exam-title"><strong>{currentQuestion.skill}</strong><span>{selectionLabel}{currentModule.name ? ` · ${currentModule.name}` : ''}</span></div>
           <div className="timer-block"><strong className={secondsLeft <= 60 ? 'timer low' : 'timer'}>{hideTimer ? '•:••' : formatTime(secondsLeft)}</strong><button className="text-button" onClick={() => setHideTimer((hidden) => !hidden)}>{hideTimer ? 'Show' : 'Hide'}</button></div>
           <button className="button button-outline" onClick={() => requestExit('Your answers in this quiz will be lost.', 'Exit quiz')}>Exit</button>
         </header>
@@ -472,15 +498,15 @@ export default function App() {
             </div>
             {quiz.section === 'math' ? (
               currentQuestion.type === 'fr'
-                ? <label className="answer-label">Your answer<input className="free-response" value={currentAnswer ?? ''} disabled={currentChecked} onChange={(event) => setAnswer(event.target.value || null)} placeholder="Enter a number or fraction" /></label>
+                ? <label className="answer-label">Your answer<input className="free-response" value={currentAnswer ?? ''} onChange={(event) => setAnswer(event.target.value || null)} placeholder="Enter a number or fraction" /></label>
                 : <div className="answer-options" role="radiogroup" aria-label="Answer choices">
                   {LETTERS.map((letter) => {
                     const eliminated = currentModule.eliminated[questionIndex]?.includes(letter);
                     return (
                       <div className="answer-choice-row" key={letter}>
                         <button
-                          className={`answer-option ${currentAnswer === letter ? 'selected' : ''} ${eliminated ? 'eliminated' : ''} ${currentChecked && letter === currentQuestion.answer ? 'correct-option' : ''} ${currentChecked && currentAnswer === letter && !correctNow ? 'incorrect-option' : ''}`}
-                          onClick={() => !currentChecked && !eliminated && setAnswer(letter)}
+                          className={`answer-option ${currentAnswer === letter ? 'selected' : ''} ${eliminated ? 'eliminated' : ''}`}
+                          onClick={() => !eliminated && setAnswer(letter)}
                         >
                           <b>{letter}</b><span className="choice-content"><QuestionImage src={currentQuestion.images?.choices?.[letter]} alt={`Choice ${letter}`} /></span>
                         </button>
@@ -506,8 +532,8 @@ export default function App() {
                     return (
                       <div className="answer-choice-row" key={letter}>
                         <button
-                          className={`answer-option ${currentAnswer === letter ? 'selected' : ''} ${eliminated ? 'eliminated' : ''} ${currentChecked && letter === currentQuestion.answer ? 'correct-option' : ''} ${currentChecked && currentAnswer === letter && !correctNow ? 'incorrect-option' : ''}`}
-                          onClick={() => !currentChecked && !eliminated && setAnswer(letter)}
+                          className={`answer-option ${currentAnswer === letter ? 'selected' : ''} ${eliminated ? 'eliminated' : ''}`}
+                          onClick={() => !eliminated && setAnswer(letter)}
                         >
                           <b>{letter}</b><span className="choice-content">{currentQuestion.choices[letter]}</span>
                         </button>
@@ -526,8 +552,6 @@ export default function App() {
                 </div>
               </>
             )}
-            {currentChecked && <div className={`feedback ${correctNow ? 'success' : 'failure'}`}><strong>{correctNow ? 'Correct!' : 'Not quite.'}</strong> {quiz.section === 'math' && currentQuestion.type === 'fr' ? `Accepted answer: ${currentQuestion.answers.join(', ')}` : `Correct answer: ${currentQuestion.answer}`}</div>}
-            {mode === 'mixed' && !currentChecked && <button className="button check-button" disabled={currentAnswer === null} onClick={markChecked}>Check answer</button>}
           </section>
         </div>
         <footer className="exam-footer">
@@ -559,7 +583,7 @@ export default function App() {
             <button className="button button-outline" disabled={questionIndex === 0} onClick={() => setQuestionIndex((index) => index - 1)}>Back</button>
             {questionIndex < currentModule.questions.length - 1
               ? <button className="button" onClick={() => setQuestionIndex((index) => index + 1)}>Next</button>
-              : <button className="button" onClick={submitCurrentModule}>{mode === 'adaptive' && quiz.moduleIndex === 0 ? 'Submit module' : 'Finish quiz'}</button>}
+              : <button className="button" onClick={submitCurrentModule}>Submit module</button>}
           </div>
         </footer>
         {confirmation && <ConfirmationDialog
@@ -602,7 +626,7 @@ export default function App() {
     }).filter((item) => item.total);
     return (
       <main className="page">
-        <header className="topbar"><a className="brand" href="#" onClick={(event) => { event.preventDefault(); resetSetup(); }}>SAT Practice</a><span>{domain} · Results</span></header>
+        <header className="topbar"><a className="brand" href="#" onClick={(event) => { event.preventDefault(); resetSetup(); }}>SAT Practice</a><span>{selectionLabel} · Results</span></header>
         <section className="results-summary">
           <span className="eyebrow">PRACTICE COMPLETE</span>
           <h1>Good work. Here’s your recap.</h1>
@@ -612,7 +636,7 @@ export default function App() {
             <Stat label="Time used" value={formatTime(usedSeconds)} />
             <Stat label="Avg. per question" value={`${Math.round(usedSeconds / resultItems.length)} sec`} />
           </div>
-          {quiz.mode === 'adaptive' && <p className="route-note">Module 2 routed <strong>{quiz.route}</strong> based on your Module 1 result ({countCorrect(quiz.modules[0])}/{quiz.modules[0].questions.length} correct).</p>}
+          <p className="route-note">Module 2 routed <strong>{quiz.route}</strong> based on your Module 1 result ({countCorrect(quiz.modules[0])}/{quiz.modules[0].questions.length} correct).</p>
         </section>
         {byDifficulty.length > 0 && <section className="card difficulty-card"><h2>By difficulty</h2><div className="difficulty-list">{byDifficulty.map((item) => <div key={item.level}><span className={`difficulty-pill ${item.level.toLowerCase()}`}>{item.level}</span><strong>{item.correct}/{item.total}</strong><span>{Math.round((item.correct / item.total) * 100)}% correct</span></div>)}</div></section>}
         <section className="review-section">
@@ -630,7 +654,7 @@ export default function App() {
   return (
     <main className="setup-app">
       <header className="exam-header setup-header">
-        <div className="exam-title"><strong>SAT Practice</strong><span>Choose a section, a domain and your quiz settings</span></div>
+        <div className="exam-title"><strong>SAT Practice</strong><span>Choose a section, a domain or the full section, then set your quiz length</span></div>
         <div />
         <span className="question-total">{catalog.total.toLocaleString()} questions</span>
       </header>
@@ -650,40 +674,39 @@ export default function App() {
           {activeSection && <section className="setup-section">
             <div className="setup-heading"><span className="step-number">2</span><h2>Domain</h2></div>
             <div className="domain-grid">
+              <button key={ALL_DOMAINS} className={`domain-card pickc ${isAllDomains ? 'chosen' : ''}`} onClick={() => chooseDomain(ALL_DOMAINS, activeSection.count)} aria-pressed={isAllDomains}>
+                <span className="rad">{isAllDomains && <i />}</span>
+                <span><strong>All domains</strong><small>{activeSection.count.toLocaleString()} questions · full section</small></span>
+              </button>
               {activeSection.domains.map((item) => (
-                <button key={item.name} className={`domain-card pickc ${domain === item.name ? 'chosen' : ''}`} disabled={!item.count} onClick={() => { setDomain(item.name); setSkill('All skills'); setDifficulty('All'); setQuestionCount(Math.min(Number(questionCount) || 20, item.count)); }} aria-pressed={domain === item.name}>
+                <button key={item.name} className={`domain-card pickc ${domain === item.name ? 'chosen' : ''}`} disabled={!item.count} onClick={() => chooseDomain(item.name, item.count)} aria-pressed={domain === item.name}>
                   <span className="rad">{domain === item.name && <i />}</span>
                   <span><strong>{item.name}</strong><small>{item.count.toLocaleString()} questions</small></span>
                 </button>
               ))}
             </div>
           </section>}
-          {activeDomain && <section className="setup-section">
+          {domain && <section className="setup-section">
             <div className="setup-heading"><span className="step-number">3</span><h2>Quiz settings</h2></div>
             <div className="settings-card">
-              <div className="setting-block">
+              {activeDomain && <div className="setting-block">
                 <span className="setting-label">Skill</span>
                 <div className="pills"><button className={skill === 'All skills' ? 'pill selected' : 'pill'} onClick={() => chooseSkill('All skills', bankCount)}>All skills ({bankCount})</button>{availableSkills.map((item) => <button key={item.name} className={skill === item.name ? 'pill selected' : 'pill'} onClick={() => chooseSkill(item.name, item.count)}>{item.name} ({item.count})</button>)}</div>
-              </div>
+              </div>}
+              {isAllDomains && <p className="section-test-note">Questions will be selected across every domain in {activeSection.name}.</p>}
               <div className="setting-grid">
-                <div className="setting-block"><span className="setting-label">Mode</span><div className="pills"><button className={mode === 'adaptive' ? 'pill selected' : 'pill'} onClick={() => setMode('adaptive')}>Adaptive test</button><button className={mode === 'mixed' ? 'pill selected' : 'pill'} onClick={() => setMode('mixed')}>Mixed practice</button></div><p className="mode-hint">{mode === 'adaptive' ? 'Two timed modules. Your Module 1 result adjusts the difficulty of Module 2.' : 'Practice a set of questions and check each answer as you go.'}</p></div>
-                {mode === 'mixed' && <div className="setting-block"><span className="setting-label">Difficulty</span><div className="pills">{['All', ...DIFFICULTIES].map((item) => <button key={item} className={difficulty === item ? 'pill selected' : 'pill'} disabled={item !== 'All' && !skillDifficultyCounts?.[item]} onClick={() => {
-                  const nextLimit = item === 'All' ? selectedSkillCount : skillDifficultyCounts?.[item] ?? 0;
-                  setDifficulty(item);
-                  setQuestionCount(Math.min(Number(questionCount) || 20, nextLimit));
-                }}>{item === 'All' ? 'All levels' : item}</button>)}</div></div>}
                 <div className="setting-block question-count"><span className="setting-label">Number of questions</span><div className="count-input"><input type="number" min={minimumCount} max={questionLimit} step="1" value={questionCount} onChange={(event) => setQuestionCount(event.target.value)} onBlur={() => setQuestionCount(selectedCount)} /><span>of {questionLimit}</span></div></div>
               </div>
-              <p className="timing-note">About one minute per question. {mode === 'adaptive' ? 'Each module has its own timer.' : 'The timer runs for the full set.'}</p>
+              <p className="timing-note">Adaptive test: two timed modules. Your Module 1 result adjusts the difficulty of Module 2. About one minute per question.</p>
               {error && <p className="error-message" role="alert">{error}</p>}
             </div>
           </section>}
         </div>
       </div>
       <footer className="exam-footer setup-footer">
-        <span>{activeSection ? `${activeSection.name}${activeDomain ? ` › ${activeDomain.name}` : ''}` : 'Select a section'}</span>
-        <span>{activeDomain ? `${selectedCount} questions · ${mode === 'adaptive' ? '2 modules' : formatTime(selectedCount * MODULE_SECONDS)}` : ''}</span>
-        <div className="footer-actions"><button className="button" disabled={!questionLimit || loading} onClick={startQuiz}>{loading ? 'Loading…' : 'Start'}</button></div>
+        <span>{activeSection ? `${activeSection.name}${domain ? ` › ${isAllDomains ? ALL_DOMAINS : activeDomain?.name}` : ''}` : 'Select a section'}</span>
+        <span>{domain ? `${selectedCount} questions · 2 modules` : ''}</span>
+        <div className="footer-actions"><button className="button" disabled={!domain || questionLimit < minimumCount || loading} onClick={startQuiz}>{loading ? 'Loading…' : 'Start'}</button></div>
       </footer>
     </main>
   );

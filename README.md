@@ -1,11 +1,10 @@
 # SAT Practice
 
-A React web app for SAT Math and Reading & Writing practice. Choose a section, domain, and skill, then work through questions in a Bluebook-inspired test interface.
+A React web app for SAT Math and Reading & Writing practice. Choose a section, a domain or the full section, and (for domain tests) a skill, then work through questions in a Bluebook-inspired test interface.
 
 ## Features
 
-- **Adaptive test:** Two timed modules. Your first-module score adjusts the difficulty mix of the second.
-- **Mixed practice:** Choose a difficulty, check answers as you go, and review explanations.
+- **Adaptive test:** Two timed modules. Your first-module score adjusts the difficulty mix of the second. Tests can cover a single domain or all domains in a section.
 - **Question review:** View your score, filter missed questions, and revisit answers.
 - Supports multiple-choice and student-produced Math responses.
 - Includes 1,165 Math questions and 938 Reading & Writing questions.
