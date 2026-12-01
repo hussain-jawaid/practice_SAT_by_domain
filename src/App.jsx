@@ -145,6 +145,21 @@ function getAttemptStats(attempt) {
   };
 }
 
+function getDifficultyStats(items) {
+  return DIFFICULTIES.map((difficulty) => {
+    const matching = items.filter(
+      (item) => String(item.question.difficulty || '').toLowerCase() === difficulty.toLowerCase(),
+    );
+    const correct = matching.filter((item) => item.correct).length;
+    return {
+      difficulty,
+      correct,
+      total: matching.length,
+      accuracy: matching.length ? Math.round((correct / matching.length) * 100) : 0,
+    };
+  });
+}
+
 function createAttemptRecord(quiz, seconds) {
   return {
     id: quiz.id,
@@ -820,6 +835,7 @@ export default function App() {
 
   if (screen === 'review' && viewingAttempt) {
     const attemptStats = getAttemptStats(viewingAttempt);
+    const difficultyStats = getDifficultyStats(resultItems);
     const resultMathImages = Object.fromEntries(viewingAttempt.modules.flatMap((module) => (
       module.questions.filter((question) => question.images).map((question) => [question.id, question.images])
     )));
@@ -842,6 +858,17 @@ export default function App() {
             <Stat label="Total questions" value={attemptStats.total} />
             <Stat label="Correct answers" value={attemptStats.correct} />
             <Stat label="Incorrect / unanswered" value={attemptStats.total - attemptStats.correct} />
+          </div>
+        </section>
+        <section className="difficulty-card" aria-label="Accuracy by difficulty">
+          <h2>Accuracy by difficulty</h2>
+          <div className="difficulty-list">
+            {difficultyStats.map((item) => (
+              <div key={item.difficulty}>
+                <span className={`difficulty-pill ${item.difficulty.toLowerCase()}`}>{item.difficulty}</span>
+                <span><strong>{item.correct}/{item.total}</strong> correct <strong>· {item.accuracy}%</strong></span>
+              </div>
+            ))}
           </div>
         </section>
         <div className="score-detail-controls">
@@ -1022,53 +1049,55 @@ function QuestionReviewDialog({
           <button className="text-button" aria-label="Close question review" autoFocus onClick={onClose}>×</button>
         </header>
         <div className="question-review-content">
-          {section === 'math' ? (
-            <>
-              <QuestionImage src={mathImage?.question} alt="Math question" />
-              {question.type === 'mc' && <div className="review-modal-choices">{LETTERS.map((letter) => {
-                const isCorrectAnswer = showExplanation && letter === question.answer;
-                const isWrongAnswer = showExplanation && answer === letter && !correct;
-                return (
-                  <div className={`review-modal-choice ${answer === letter ? 'your-answer' : ''} ${isCorrectAnswer ? 'answer-correct' : ''} ${isWrongAnswer ? 'answer-wrong' : ''}`} key={letter}>
-                    <strong>{letter}.</strong><QuestionImage src={mathImage?.choices?.[letter]} alt={`Choice ${letter}`} />
-                    {answer === letter && <span>Your answer</span>}
-                  </div>
-                );
-              })}</div>}
-            </>
-          ) : (
-            <>
-              <ReadingQuestion question={question} />
-              <p className="review-prompt">{question.goal ? `${question.goal} ` : ''}{question.prompt}</p>
-              <div className="review-modal-choices">{LETTERS.map((letter) => {
-                const isCorrectAnswer = showExplanation && letter === question.answer;
-                const isWrongAnswer = showExplanation && answer === letter && !correct;
-                return (
-                  <div className={`review-modal-choice ${answer === letter ? 'your-answer' : ''} ${isCorrectAnswer ? 'answer-correct' : ''} ${isWrongAnswer ? 'answer-wrong' : ''}`} key={letter}>
-                    <strong>{letter}.</strong><span>{question.choices[letter]}</span>
-                    {answer === letter && <small>Your answer</small>}
-                  </div>
-                );
-              })}</div>
-            </>
-          )}
-          {question.type === 'fr' && <p className="review-your-answer"><strong>Your answer:</strong> {answer === null || answer === '' ? 'Omitted' : answer}</p>}
-          {showExplanation && (
-            <section className="revealed-explanation" aria-live="polite">
-              <h3>Correct answer{question.type === 'fr' && question.answers?.length > 1 ? 's' : ''}</h3>
-              <p>{question.type === 'fr' ? (question.answers || []).join(', ') : `${question.answer}${section === 'reading-writing' ? `. ${question.choices[question.answer]}` : ''}`}</p>
-              <h3>Explanation</h3>
-              {explanationLoading
-                ? <p>Loading explanation…</p>
-                : explanationError
-                  ? <p className="error-message" role="alert">{explanationError}</p>
-                  : section === 'math'
-                    ? explanationImage
-                      ? <QuestionImage src={explanationImage} alt="Question explanation" />
-                      : <p>No explanation is available for this question.</p>
-                    : <p>{question.rationale || 'No explanation is available for this question.'}</p>}
+          <div className="question-review-layout">
+            <section className="question-review-question" aria-label="Question and answer choices">
+              {section === 'math' ? (
+                <>
+                  <QuestionImage src={mathImage?.question} alt="Math question" />
+                  {question.type === 'mc' && <div className="review-modal-choices">{LETTERS.map((letter) => {
+                    const isWrongAnswer = showExplanation && answer === letter && !correct;
+                    return (
+                      <div className={`review-modal-choice ${answer === letter ? 'your-answer' : ''} ${isWrongAnswer ? 'answer-wrong' : ''}`} key={letter}>
+                        <strong>{letter}.</strong><QuestionImage src={mathImage?.choices?.[letter]} alt={`Choice ${letter}`} />
+                        {answer === letter && <span>Your answer</span>}
+                      </div>
+                    );
+                  })}</div>}
+                </>
+              ) : (
+                <>
+                  <ReadingQuestion question={question} />
+                  <p className="review-prompt">{question.goal ? `${question.goal} ` : ''}{question.prompt}</p>
+                  <div className="review-modal-choices">{LETTERS.map((letter) => {
+                    const isWrongAnswer = showExplanation && answer === letter && !correct;
+                    return (
+                      <div className={`review-modal-choice ${answer === letter ? 'your-answer' : ''} ${isWrongAnswer ? 'answer-wrong' : ''}`} key={letter}>
+                        <strong>{letter}.</strong><span>{question.choices[letter]}</span>
+                        {answer === letter && <small>Your answer</small>}
+                      </div>
+                    );
+                  })}</div>
+                </>
+              )}
+              {question.type === 'fr' && <p className="review-your-answer"><strong>Your answer:</strong> {answer === null || answer === '' ? 'Omitted' : answer}</p>}
             </section>
-          )}
+            {showExplanation && (
+              <section className="revealed-explanation question-review-explanation" aria-live="polite">
+                <h3>Correct answer{question.type === 'fr' && question.answers?.length > 1 ? 's' : ''}</h3>
+                <p>{question.type === 'fr' ? (question.answers || []).join(', ') : `${question.answer}${section === 'reading-writing' ? `. ${question.choices[question.answer]}` : ''}`}</p>
+                <h3>Explanation</h3>
+                {explanationLoading
+                  ? <p>Loading explanation…</p>
+                  : explanationError
+                    ? <p className="error-message" role="alert">{explanationError}</p>
+                    : section === 'math'
+                      ? explanationImage
+                        ? <QuestionImage src={explanationImage} alt="Question explanation" />
+                        : <p>No explanation is available for this question.</p>
+                      : <p>{question.rationale || 'No explanation is available for this question.'}</p>}
+              </section>
+            )}
+          </div>
         </div>
         <footer className="question-review-footer">
           <button className="button button-outline" aria-expanded={showExplanation} onClick={toggleExplanation} disabled={explanationLoading}>

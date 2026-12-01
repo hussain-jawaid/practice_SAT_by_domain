@@ -276,7 +276,9 @@ h1, h2 { font-family: Newsreader, Georgia, serif; font-weight: 600; line-height:
 .question-review-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .question-review-header h2 { display: inline; margin: 0 10px 0 0; font-size: 1.15rem; }
 .question-review-content { min-height: 0; flex: 1; overflow: auto; padding: 18px; }
-.question-review-content > .question-image { max-width: 100%; max-height: 420px; margin: 0 auto 16px; }
+.question-review-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 20px; }
+.question-review-question { min-width: 0; }
+.question-review-question > .question-image { max-width: 100%; max-height: 420px; margin: 0 auto 16px; }
 .review-modal-choices { display: grid; gap: 8px; margin: 14px 0; }
 .review-modal-choice { display: flex; min-width: 0; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .review-modal-choice.your-answer { border-color: var(--accent); }
@@ -287,6 +289,8 @@ h1, h2 { font-family: Newsreader, Georgia, serif; font-weight: 600; line-height:
 .review-modal-choice .question-image { max-width: min(100%, 520px); max-height: 72px; }
 .review-your-answer { margin: 12px 0; padding: 10px 12px; border-radius: 8px; background: var(--soft); }
 .revealed-explanation { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.question-review-explanation { min-width: 0; margin: 0; padding: 0 0 0 18px; border-top: 0; border-left: 1px solid var(--line); }
+.question-review-explanation h3:first-child { margin-top: 0; }
 .revealed-explanation h3 { margin: 10px 0 6px; font-size: 1rem; }
 .revealed-explanation p { margin: 5px 0; }
 .revealed-explanation > .question-image { max-width: 100%; max-height: 480px; }
@@ -323,6 +327,8 @@ h1, h2 { font-family: Newsreader, Georgia, serif; font-weight: 600; line-height:
   .question-review-overlay { padding: 8px; }
   .question-review-dialog { max-height: 94vh; }
   .question-review-header, .question-review-content, .question-review-footer { padding-right: 12px; padding-left: 12px; }
+  .question-review-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .question-review-explanation { padding: 14px 0 0; border-top: 1px solid var(--line); border-left: 0; }
   .question-review-header { align-items: flex-start; }
   .question-review-header h2 { display: block; margin: 0 0 6px; }
   .question-review-footer { align-items: stretch; flex-direction: column; }
