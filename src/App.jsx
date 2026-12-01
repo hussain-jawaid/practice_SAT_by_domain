@@ -3,7 +3,10 @@ import { clearAttempts, getAttempts, saveAttempt } from './attemptStore.js';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 const DIFFICULTIES = ['Easy', 'Medium', 'Hard'];
-const MODULE_SECONDS = 60;
+const SECTION_SECONDS_PER_QUESTION = {
+  math: 95,
+  'reading-writing': 71,
+};
 const ALL_DOMAINS = 'All domains';
 
 function formatTime(seconds) {
@@ -72,14 +75,14 @@ function QuestionImage({ src, alt, className = '' }) {
   return <img className={`question-image ${className}`} src={src} alt={alt} />;
 }
 
-function makeModule(questions, name) {
+function makeModule(questions, name, section) {
   return {
     name,
     questions,
     answers: Array(questions.length).fill(null),
     flags: Array(questions.length).fill(false),
     eliminated: questions.map(() => []),
-    seconds: questions.length * MODULE_SECONDS,
+    seconds: questions.length * SECTION_SECONDS_PER_QUESTION[section],
   };
 }
 
@@ -316,7 +319,7 @@ export default function App() {
           usedIds,
           requiredDomains,
         );
-        return { ...current, modules: [...modules, makeModule(secondQuestions, 'Module 2')], route, usedIds };
+        return { ...current, modules: [...modules, makeModule(secondQuestions, 'Module 2', current.section)], route, usedIds };
       }
       return { ...current, modules };
     });
@@ -381,7 +384,7 @@ export default function App() {
         usedIds,
         firstRequiredDomains,
       );
-      const modules = [makeModule(firstQuestions, 'Module 1')];
+      const modules = [makeModule(firstQuestions, 'Module 1', section)];
       setMathExplanations(null);
       setQuiz({
         id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -973,7 +976,7 @@ export default function App() {
               <div className="setting-grid">
                 <div className="setting-block question-count"><span className="setting-label">Number of questions</span><div className="count-input"><input type="number" min={minimumCount} max={questionLimit} step="1" value={questionCount} onChange={(event) => setQuestionCount(event.target.value)} onBlur={() => setQuestionCount(selectedCount)} /><span>of {questionLimit}</span></div></div>
               </div>
-              <p className="timing-note">Adaptive test: two timed modules. Your Module 1 result adjusts the difficulty of Module 2. About one minute per question.</p>
+              <p className="timing-note">Adaptive test: two timed modules. Your Module 1 result adjusts the difficulty of Module 2. Reading &amp; Writing allows 71 seconds per question; Math allows 95 seconds per question.</p>
               {error && <p className="error-message" role="alert">{error}</p>}
             </div>
           </section>}

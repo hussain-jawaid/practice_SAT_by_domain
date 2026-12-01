@@ -4,7 +4,7 @@ A React web app for SAT Math and Reading & Writing practice. Choose a section, a
 
 ## Features
 
-- **Adaptive test:** Two timed modules. Your first-module score adjusts the difficulty mix of the second. Tests can cover a single domain or all domains in a section.
+- **Adaptive test:** Two timed modules. Reading & Writing allows 71 seconds per question, and Math allows 95 seconds per question. Your first-module score adjusts the difficulty mix of the second. Tests can cover a single domain or all domains in a section.
 - **Question review:** Finish a quiz and return to setup, then open a saved attempt in Score tracker. Review questions one at a time; correct answers and explanations stay hidden until requested.
 - **Score tracker:** Review saved quiz results, accuracy, and question-by-question answers across attempts. Results are stored locally in the browser; no account is needed.
 - Supports multiple-choice and student-produced Math responses.
