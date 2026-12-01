@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { clearAttempts, getAttempts, saveAttempt } from './attemptStore.js';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 const DIFFICULTIES = ['Easy', 'Medium', 'Hard'];
@@ -132,6 +133,44 @@ function countCorrect(module) {
   );
 }
 
+function getAttemptStats(attempt) {
+  const stats = attempt.modules.reduce((total, module) => ({
+    correct: total.correct + countCorrect(module),
+    total: total.total + module.questions.length,
+    answered: total.answered + module.answers.filter((answer) => answer !== null && answer !== '').length,
+  }), { correct: 0, total: 0, answered: 0 });
+  return {
+    ...stats,
+    accuracy: stats.total ? Math.round((stats.correct / stats.total) * 100) : 0,
+  };
+}
+
+function createAttemptRecord(quiz, seconds) {
+  return {
+    id: quiz.id,
+    completedAt: new Date().toISOString(),
+    section: quiz.section,
+    domain: quiz.domain,
+    route: quiz.route,
+    seconds,
+    modules: quiz.modules.map((module) => ({
+      name: module.name,
+      questions: module.questions,
+      answers: module.answers,
+      flags: module.flags,
+      eliminated: module.eliminated,
+      seconds: module.seconds,
+      secondsSpent: module.secondsSpent,
+      timeExpired: module.timeExpired,
+    })),
+  };
+}
+
+function formatAttemptDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Date unavailable' : date.toLocaleString();
+}
+
 export default function App() {
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState('');
@@ -146,12 +185,20 @@ export default function App() {
   const [hideTimer, setHideTimer] = useState(false);
   const [timeUp, setTimeUp] = useState(false);
   const [reviewFilter, setReviewFilter] = useState('all');
+  const [reviewModuleFilter, setReviewModuleFilter] = useState('all');
+  const [reviewingQuestionIndex, setReviewingQuestionIndex] = useState(null);
   const [showQuestionGrid, setShowQuestionGrid] = useState(false);
   const [confirmation, setConfirmation] = useState(null);
-  const [mathImages, setMathImages] = useState(null);
   const [mathExplanations, setMathExplanations] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [attempts, setAttempts] = useState([]);
+  const [attemptsLoaded, setAttemptsLoaded] = useState(false);
+  const [attemptStoreError, setAttemptStoreError] = useState('');
+  const [isSavingAttempt, setIsSavingAttempt] = useState(false);
+  const [pendingAttempt, setPendingAttempt] = useState(null);
+  const [scoreSavedNotice, setScoreSavedNotice] = useState('');
+  const [viewingAttempt, setViewingAttempt] = useState(null);
 
   useEffect(() => {
     fetch('/data/catalog.json')
@@ -161,6 +208,31 @@ export default function App() {
       })
       .then(setCatalog)
       .catch((cause) => setCatalogError(cause.message));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    getAttempts()
+      .then((savedAttempts) => {
+        if (!active) return;
+        setAttempts((current) => {
+          const mergedAttempts = new Map(savedAttempts.map((attempt) => [attempt.id, attempt]));
+          current.forEach((attempt) => mergedAttempts.set(attempt.id, attempt));
+          return [...mergedAttempts.values()].sort(
+            (a, b) => b.completedAt.localeCompare(a.completedAt),
+          );
+        });
+        setAttemptStoreError('');
+      })
+      .catch((cause) => {
+        if (active) setAttemptStoreError(cause.message || 'Local score history could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setAttemptsLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const sections = catalog?.sections ?? [];
@@ -248,6 +320,7 @@ export default function App() {
     if (!activeSection || !domain) return;
     setLoading(true);
     setError('');
+    setScoreSavedNotice('');
     try {
       let pool;
       let imageBank = null;
@@ -294,9 +367,9 @@ export default function App() {
         firstRequiredDomains,
       );
       const modules = [makeModule(firstQuestions, 'Module 1')];
-      setMathImages(imageBank);
       setMathExplanations(null);
       setQuiz({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
         domain,
         section,
         requiredDomains,
@@ -385,52 +458,84 @@ export default function App() {
     }
   };
 
-  const loadExplanations = useCallback(async () => {
-    if (quiz?.section !== 'math' || mathExplanations || !activeSection) return;
-    try {
-      const explanationDomains = quiz.domain === ALL_DOMAINS
-        ? activeSection.domains
-        : activeSection.domains.filter((item) => item.name === quiz.domain);
-      const explanationBanks = await Promise.all(explanationDomains.map(async (item) => {
-        const response = await fetch(`/data/math/${item.file}-explanations.json`);
-        if (!response.ok) throw new Error(`Could not load Math explanations (${response.status}).`);
-        return response.json();
-      }));
-      setMathExplanations(Object.assign({}, ...explanationBanks));
-    } catch (cause) {
-      setError(cause.message || 'Math explanations could not be loaded.');
-    }
-  }, [quiz?.section, quiz?.domain, mathExplanations, activeSection]);
+  const loadQuestionExplanation = useCallback(async (question) => {
+    const reviewQuiz = viewingAttempt || quiz;
+    const explanationSection = sections.find((item) => item.id === reviewQuiz?.section);
+    if (reviewQuiz?.section !== 'math' || mathExplanations?.[question.id]?.explanation) return;
+    const explanationDomain = explanationSection?.domains.find((item) => item.name === question.domain);
+    if (!explanationDomain) throw new Error('The explanation for this question could not be located.');
+    const response = await fetch(`/data/math/${explanationDomain.file}-explanations.json`);
+    if (!response.ok) throw new Error(`Could not load the explanation (${response.status}).`);
+    const explanationBank = await response.json();
+    setMathExplanations((current) => ({ ...current, ...explanationBank }));
+  }, [quiz?.section, viewingAttempt?.section, mathExplanations, sections]);
 
-  useEffect(() => {
-    if (screen === 'results') loadExplanations();
-  }, [screen, loadExplanations]);
-
+  const reviewQuiz = viewingAttempt || quiz;
   const resultItems = useMemo(() => (
-    quiz?.modules.flatMap((module, moduleIndex) => module.questions.map((question, index) => ({
+    reviewQuiz?.modules.flatMap((module, moduleIndex) => module.questions.map((question, index) => ({
       question,
       answer: module.answers[index],
       correct: isCorrect(question, module.answers[index]),
       moduleIndex,
     }))) ?? []
-  ), [quiz]);
+  ), [reviewQuiz]);
+  const moduleFilteredResults = reviewModuleFilter === 'all'
+    ? resultItems
+    : resultItems.filter((item) => item.moduleIndex === Number(reviewModuleFilter));
   const filteredResults = reviewFilter === 'wrong'
-    ? resultItems.filter((item) => !item.correct)
-    : resultItems;
+    ? moduleFilteredResults.filter((item) => !item.correct)
+    : moduleFilteredResults;
   const totalCorrect = resultItems.filter((item) => item.correct).length;
-  const totalSeconds = quiz?.modules.reduce(
+  const totalSeconds = reviewQuiz?.modules.reduce(
     (total, module, index) => total + (
       module.secondsSpent
-      ?? (index === quiz.moduleIndex && screen === 'quiz' ? module.seconds - secondsLeft : 0)
+      ?? (index === reviewQuiz.moduleIndex && screen === 'quiz' ? module.seconds - secondsLeft : 0)
     ),
     0,
   ) ?? 0;
 
+  const persistAttemptRecord = async (record) => {
+    setIsSavingAttempt(true);
+    try {
+      const savedAttempt = await saveAttempt(record);
+      setAttempts((current) => [
+        savedAttempt,
+        ...current.filter((attempt) => attempt.id !== savedAttempt.id),
+      ]);
+      setPendingAttempt(null);
+      setAttemptStoreError('');
+      setScoreSavedNotice('Your quiz result was saved to the Score tracker.');
+      setViewingAttempt(null);
+      setQuiz(null);
+      setScreen('setup');
+    } finally {
+      setIsSavingAttempt(false);
+    }
+  };
+
+  useEffect(() => {
+    if (screen !== 'results' || !quiz || viewingAttempt || !quiz.id) return;
+    const record = createAttemptRecord(quiz, totalSeconds);
+    persistAttemptRecord(record).catch((cause) => {
+      setPendingAttempt(record);
+      setScreen('setup');
+      setAttemptStoreError(cause.message || 'This result could not be saved on your device.');
+    });
+  }, [screen, quiz?.id, viewingAttempt, totalSeconds]);
+
+  const retrySaveAttempt = () => {
+    if (!pendingAttempt) return;
+    persistAttemptRecord(pendingAttempt).catch((cause) => {
+        setAttemptStoreError(cause.message || 'This result could not be saved on your device.');
+      });
+  };
+
   const resetSetup = () => {
     setScreen('setup');
     setQuiz(null);
+    setViewingAttempt(null);
+    setReviewingQuestionIndex(null);
     setError('');
-    setMathImages(null);
     setMathExplanations(null);
     setShowQuestionGrid(false);
     setConfirmation(null);
@@ -440,6 +545,16 @@ export default function App() {
     setConfirmation(null);
     if (action === 'exit') resetSetup();
     if (action === 'submit') finishModule(false);
+    if (action === 'clear-history') {
+      clearAttempts()
+        .then(() => {
+          setAttempts([]);
+          setAttemptStoreError('');
+        })
+        .catch((cause) => {
+          setAttemptStoreError(cause.message || 'Local score history could not be cleared.');
+        });
+    }
   };
   const requestExit = (message, confirmLabel) => {
     setConfirmation({
@@ -618,35 +733,165 @@ export default function App() {
     );
   }
 
-  if (screen === 'results' && quiz) {
-    const usedSeconds = Math.max(0, totalSeconds);
-    const byDifficulty = DIFFICULTIES.map((level) => {
-      const questions = resultItems.filter((item) => item.question.difficulty === level);
-      return { level, total: questions.length, correct: questions.filter((item) => item.correct).length };
-    }).filter((item) => item.total);
+  if (screen === 'tracker') {
+    const trackerTotals = attempts.reduce((total, attempt) => {
+      const stats = getAttemptStats(attempt);
+      return {
+        correct: total.correct + stats.correct,
+        questions: total.questions + stats.total,
+        answered: total.answered + stats.answered,
+      };
+    }, { correct: 0, questions: 0, answered: 0 });
+    const trackerAccuracy = trackerTotals.questions
+      ? Math.round((trackerTotals.correct / trackerTotals.questions) * 100)
+      : 0;
     return (
       <main className="page">
-        <header className="topbar"><a className="brand" href="#" onClick={(event) => { event.preventDefault(); resetSetup(); }}>SAT Practice</a><span>{selectionLabel} · Results</span></header>
+        <header className="topbar">
+          <a className="brand" href="#" onClick={(event) => { event.preventDefault(); resetSetup(); }}>SAT Practice</a>
+          <button className="text-button" onClick={() => { setViewingAttempt(null); setReviewingQuestionIndex(null); setScreen('setup'); }}>Back to practice</button>
+        </header>
         <section className="results-summary">
-          <span className="eyebrow">PRACTICE COMPLETE</span>
-          <h1>Good work. Here’s your recap.</h1>
+          <span className="eyebrow">YOUR PROGRESS</span>
+          <h1>Score tracker</h1>
           <div className="stats-grid">
-            <Stat label="Score" value={`${totalCorrect}/${resultItems.length}`} />
-            <Stat label="Accuracy" value={`${Math.round((totalCorrect / resultItems.length) * 100)}%`} />
-            <Stat label="Time used" value={formatTime(usedSeconds)} />
-            <Stat label="Avg. per question" value={`${Math.round(usedSeconds / resultItems.length)} sec`} />
+            <Stat label="Completed quizzes" value={attempts.length} />
+            <Stat label="Questions answered" value={`${trackerTotals.answered}/${trackerTotals.questions}`} />
+            <Stat label="Overall accuracy" value={`${trackerAccuracy}%`} />
           </div>
-          <p className="route-note">Module 2 routed <strong>{quiz.route}</strong> based on your Module 1 result ({countCorrect(quiz.modules[0])}/{quiz.modules[0].questions.length} correct).</p>
+          <p className="route-note">Your score history is saved only in this browser on this device. No account is needed.</p>
         </section>
-        {byDifficulty.length > 0 && <section className="card difficulty-card"><h2>By difficulty</h2><div className="difficulty-list">{byDifficulty.map((item) => <div key={item.level}><span className={`difficulty-pill ${item.level.toLowerCase()}`}>{item.level}</span><strong>{item.correct}/{item.total}</strong><span>{Math.round((item.correct / item.total) * 100)}% correct</span></div>)}</div></section>}
-        <section className="review-section">
-          <div className="section-heading"><div><span className="eyebrow">QUESTION REVIEW</span><h2>Review your answers</h2></div><div className="filter-buttons"><button className={reviewFilter === 'all' ? 'filter active' : 'filter'} onClick={() => setReviewFilter('all')}>All</button><button className={reviewFilter === 'wrong' ? 'filter active' : 'filter'} onClick={() => setReviewFilter('wrong')}>Missed ({resultItems.length - totalCorrect})</button></div></div>
-          {filteredResults.map((item, index) => (
-            <ReviewCard key={`${item.question.id}-${index}`} item={item} index={resultItems.indexOf(item) + 1} section={quiz.section} mathImages={mathImages} mathExplanations={mathExplanations} />
-          ))}
-          {filteredResults.length === 0 && <div className="card all-correct">Every answer was correct. Excellent work!</div>}
+        {attemptStoreError && <p className="error-message" role="alert">{attemptStoreError}</p>}
+        {!attemptsLoaded
+          ? <section className="card loading-card">Loading your saved results…</section>
+          : attempts.length === 0
+            ? <section className="card all-correct">Your completed quizzes will appear here. Finish a practice test to start tracking your scores.</section>
+            : (
+              <section className="attempt-list" aria-label="Saved quiz results">
+                {attempts.map((attempt) => {
+                  const stats = getAttemptStats(attempt);
+                  const attemptSection = sections.find((item) => item.id === attempt.section);
+                  const attemptLabel = attempt.domain === ALL_DOMAINS
+                    ? `${attemptSection?.name ?? attempt.section} · ${ALL_DOMAINS}`
+                    : `${attemptSection?.name ?? attempt.section} · ${attempt.domain}`;
+                  return (
+                    <article className="card attempt-card" key={attempt.id}>
+                      <header>
+                        <div><h2>{attemptLabel}</h2><span>{formatAttemptDate(attempt.completedAt)}</span></div>
+                        <strong>{stats.accuracy}%</strong>
+                      </header>
+                      <div className="attempt-stats">
+                        <span><strong>Score</strong> {stats.correct}/{stats.total}</span>
+                        <span><strong>Answered</strong> {stats.answered}/{stats.total}</span>
+                        <span><strong>Time</strong> {formatTime(attempt.seconds)}</span>
+                      </div>
+                      <button className="button button-outline" onClick={() => {
+                        setViewingAttempt(attempt);
+                        setMathExplanations(null);
+                        setReviewFilter('all');
+                        setReviewModuleFilter('all');
+                        setReviewingQuestionIndex(null);
+                        setError('');
+                        setScreen('review');
+                      }}>Review this quiz</button>
+                    </article>
+                  );
+                })}
+              </section>
+            )}
+        {attempts.length > 0 && <div className="results-actions">
+          <button className="button button-outline" onClick={() => setConfirmation({
+            title: 'Clear saved score history?',
+            message: 'This will permanently remove all quiz results saved in this browser.',
+            confirmLabel: 'Clear history',
+            action: 'clear-history',
+          })}>Clear history</button>
+        </div>}
+        {confirmation && <ConfirmationDialog
+          title={confirmation.title}
+          message={confirmation.message}
+          confirmLabel={confirmation.confirmLabel}
+          onCancel={() => setConfirmation(null)}
+          onConfirm={handleConfirmation}
+        />}
+      </main>
+    );
+  }
+
+  if (screen === 'review' && viewingAttempt) {
+    const attemptStats = getAttemptStats(viewingAttempt);
+    const resultMathImages = Object.fromEntries(viewingAttempt.modules.flatMap((module) => (
+      module.questions.filter((question) => question.images).map((question) => [question.id, question.images])
+    )));
+    const attemptSection = sections.find((item) => item.id === viewingAttempt.section);
+    const attemptLabel = viewingAttempt.domain === ALL_DOMAINS
+      ? `${attemptSection?.name ?? viewingAttempt.section} · ${ALL_DOMAINS}`
+      : `${attemptSection?.name ?? viewingAttempt.section} · ${viewingAttempt.domain}`;
+    const statusFor = (item) => item.correct ? 'Correct' : item.answer === null || item.answer === '' ? 'Unanswered' : 'Incorrect';
+    return (
+      <main className="page">
+        <header className="topbar">
+          <a className="brand" href="#" onClick={(event) => { event.preventDefault(); resetSetup(); }}>SAT Practice</a>
+          <span>{attemptLabel} · Score details</span>
+          <button className="text-button" onClick={() => { setReviewingQuestionIndex(null); setScreen('tracker'); }}>Score tracker</button>
+        </header>
+        <section className="results-summary score-details-summary">
+          <span className="eyebrow">SAVED PRACTICE RESULT · {formatAttemptDate(viewingAttempt.completedAt)}</span>
+          <h1>{attemptLabel}</h1>
+          <div className="stats-grid">
+            <Stat label="Total questions" value={attemptStats.total} />
+            <Stat label="Correct answers" value={attemptStats.correct} />
+            <Stat label="Incorrect / unanswered" value={attemptStats.total - attemptStats.correct} />
+          </div>
         </section>
-        <div className="results-actions"><button className="button" onClick={resetSetup}>Start another practice set</button></div>
+        <div className="score-detail-controls">
+          <div className="review-tabs" aria-label="Filter by module">
+            <button className={reviewModuleFilter === 'all' ? 'filter active' : 'filter'} onClick={() => { setReviewModuleFilter('all'); setReviewingQuestionIndex(null); }}>All questions</button>
+            {viewingAttempt.modules.map((module, index) => (
+              <button key={module.name} className={reviewModuleFilter === String(index) ? 'filter active' : 'filter'} onClick={() => { setReviewModuleFilter(String(index)); setReviewingQuestionIndex(null); }}>{module.name}</button>
+            ))}
+          </div>
+          <div className="filter-buttons">
+            <button className={reviewFilter === 'all' ? 'filter active' : 'filter'} onClick={() => { setReviewFilter('all'); setReviewingQuestionIndex(null); }}>All</button>
+            <button className={reviewFilter === 'wrong' ? 'filter active' : 'filter'} onClick={() => { setReviewFilter('wrong'); setReviewingQuestionIndex(null); }}>Missed ({moduleFilteredResults.filter((item) => !item.correct).length})</button>
+          </div>
+        </div>
+        <div className="score-table-wrap">
+          <table className="score-table">
+            <thead><tr><th>Question</th><th>Module</th><th>Domain</th><th>Your answer</th><th>Result</th><th>Review</th></tr></thead>
+            <tbody>{filteredResults.map((item, index) => {
+              const status = statusFor(item);
+              return (
+                <tr key={`${item.question.id}-${item.moduleIndex}-${index}`}>
+                  <td>{resultItems.indexOf(item) + 1}</td>
+                  <td>{viewingAttempt.modules[item.moduleIndex].name}</td>
+                  <td>{item.question.domain}</td>
+                  <td>{item.answer === null || item.answer === '' ? 'Omitted' : item.answer}</td>
+                  <td><span className={`result-pill ${item.correct ? 'correct' : status === 'Incorrect' ? 'incorrect' : 'unanswered'}`}>{status}</span></td>
+                  <td><button className="review-link" onClick={() => setReviewingQuestionIndex(index)}>Review</button></td>
+                </tr>
+              );
+            })}</tbody>
+          </table>
+          {filteredResults.length === 0 && <div className="card all-correct">No questions match this filter.</div>}
+        </div>
+        {reviewingQuestionIndex !== null && filteredResults[reviewingQuestionIndex] && (
+          <QuestionReviewDialog
+            key={`${filteredResults[reviewingQuestionIndex].question.id}-${reviewingQuestionIndex}`}
+            item={filteredResults[reviewingQuestionIndex]}
+            index={resultItems.indexOf(filteredResults[reviewingQuestionIndex]) + 1}
+            total={resultItems.length}
+            section={viewingAttempt.section}
+            mathImages={resultMathImages}
+            mathExplanations={mathExplanations}
+            onLoadExplanation={loadQuestionExplanation}
+            onClose={() => setReviewingQuestionIndex(null)}
+            onPrevious={() => setReviewingQuestionIndex((current) => Math.max(0, current - 1))}
+            onNext={() => setReviewingQuestionIndex((current) => Math.min(filteredResults.length - 1, current + 1))}
+            canGoPrevious={reviewingQuestionIndex > 0}
+            canGoNext={reviewingQuestionIndex < filteredResults.length - 1}
+          />
+        )}
       </main>
     );
   }
@@ -660,6 +905,10 @@ export default function App() {
       </header>
       <div className="setup-body">
         <div className="setup-content">
+          <div className="tracker-entry"><button className="text-button" disabled={isSavingAttempt} onClick={() => setScreen('tracker')}>Score tracker <span>({attempts.length})</span></button></div>
+          {isSavingAttempt && <p className="route-note" role="status">Saving your quiz result to the Score tracker…</p>}
+          {scoreSavedNotice && <p className="route-note" role="status">{scoreSavedNotice}</p>}
+          {attemptStoreError && <p className="error-message" role="alert">{attemptStoreError}{pendingAttempt && <> <button className="text-button" disabled={isSavingAttempt} onClick={retrySaveAttempt}>{isSavingAttempt ? 'Saving…' : 'Retry saving'}</button></>}</p>}
           <section className="setup-section">
             <div className="setup-heading"><span className="step-number">1</span><h2>Section</h2></div>
             <div className="section-cards">
@@ -706,9 +955,132 @@ export default function App() {
       <footer className="exam-footer setup-footer">
         <span>{activeSection ? `${activeSection.name}${domain ? ` › ${isAllDomains ? ALL_DOMAINS : activeDomain?.name}` : ''}` : 'Select a section'}</span>
         <span>{domain ? `${selectedCount} questions · 2 modules` : ''}</span>
-        <div className="footer-actions"><button className="button" disabled={!domain || questionLimit < minimumCount || loading} onClick={startQuiz}>{loading ? 'Loading…' : 'Start'}</button></div>
+        <div className="footer-actions"><button className="button" disabled={!domain || questionLimit < minimumCount || loading || isSavingAttempt || Boolean(pendingAttempt)} onClick={startQuiz}>{loading ? 'Loading…' : 'Start'}</button></div>
       </footer>
     </main>
+  );
+}
+
+function QuestionReviewDialog({
+  item,
+  index,
+  total,
+  section,
+  mathImages,
+  mathExplanations,
+  onLoadExplanation,
+  onClose,
+  onPrevious,
+  onNext,
+  canGoPrevious,
+  canGoNext,
+}) {
+  const [showExplanation, setShowExplanation] = useState(false);
+  const [explanationLoading, setExplanationLoading] = useState(false);
+  const [explanationError, setExplanationError] = useState('');
+  const { question, answer, correct } = item;
+  const mathImage = mathImages?.[question.id] || question.images;
+  const explanationImage = mathExplanations?.[question.id]?.explanation;
+  const status = correct ? 'Correct' : answer === null || answer === '' ? 'Unanswered' : 'Incorrect';
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  const toggleExplanation = async () => {
+    if (showExplanation) {
+      setShowExplanation(false);
+      return;
+    }
+    setShowExplanation(true);
+    setExplanationError('');
+    if (section !== 'math' || explanationImage) return;
+    setExplanationLoading(true);
+    try {
+      await onLoadExplanation(question);
+    } catch (cause) {
+      setExplanationError(cause.message || 'The explanation could not be loaded.');
+    } finally {
+      setExplanationLoading(false);
+    }
+  };
+
+  return (
+    <div className="question-review-overlay" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose();
+    }}>
+      <section className="question-review-dialog" role="dialog" aria-modal="true" aria-labelledby="question-review-title">
+        <header className="question-review-header">
+          <div>
+            <h2 id="question-review-title">{section === 'math' ? 'Math' : 'Reading & Writing'}: Question {index}</h2>
+            <span className={`result-pill ${correct ? 'correct' : status === 'Incorrect' ? 'incorrect' : 'unanswered'}`}>{status}</span>
+          </div>
+          <button className="text-button" aria-label="Close question review" autoFocus onClick={onClose}>×</button>
+        </header>
+        <div className="question-review-content">
+          {section === 'math' ? (
+            <>
+              <QuestionImage src={mathImage?.question} alt="Math question" />
+              {question.type === 'mc' && <div className="review-modal-choices">{LETTERS.map((letter) => {
+                const isCorrectAnswer = showExplanation && letter === question.answer;
+                const isWrongAnswer = showExplanation && answer === letter && !correct;
+                return (
+                  <div className={`review-modal-choice ${answer === letter ? 'your-answer' : ''} ${isCorrectAnswer ? 'answer-correct' : ''} ${isWrongAnswer ? 'answer-wrong' : ''}`} key={letter}>
+                    <strong>{letter}.</strong><QuestionImage src={mathImage?.choices?.[letter]} alt={`Choice ${letter}`} />
+                    {answer === letter && <span>Your answer</span>}
+                  </div>
+                );
+              })}</div>}
+            </>
+          ) : (
+            <>
+              <ReadingQuestion question={question} />
+              <p className="review-prompt">{question.goal ? `${question.goal} ` : ''}{question.prompt}</p>
+              <div className="review-modal-choices">{LETTERS.map((letter) => {
+                const isCorrectAnswer = showExplanation && letter === question.answer;
+                const isWrongAnswer = showExplanation && answer === letter && !correct;
+                return (
+                  <div className={`review-modal-choice ${answer === letter ? 'your-answer' : ''} ${isCorrectAnswer ? 'answer-correct' : ''} ${isWrongAnswer ? 'answer-wrong' : ''}`} key={letter}>
+                    <strong>{letter}.</strong><span>{question.choices[letter]}</span>
+                    {answer === letter && <small>Your answer</small>}
+                  </div>
+                );
+              })}</div>
+            </>
+          )}
+          {question.type === 'fr' && <p className="review-your-answer"><strong>Your answer:</strong> {answer === null || answer === '' ? 'Omitted' : answer}</p>}
+          {showExplanation && (
+            <section className="revealed-explanation" aria-live="polite">
+              <h3>Correct answer{question.type === 'fr' && question.answers?.length > 1 ? 's' : ''}</h3>
+              <p>{question.type === 'fr' ? (question.answers || []).join(', ') : `${question.answer}${section === 'reading-writing' ? `. ${question.choices[question.answer]}` : ''}`}</p>
+              <h3>Explanation</h3>
+              {explanationLoading
+                ? <p>Loading explanation…</p>
+                : explanationError
+                  ? <p className="error-message" role="alert">{explanationError}</p>
+                  : section === 'math'
+                    ? explanationImage
+                      ? <QuestionImage src={explanationImage} alt="Question explanation" />
+                      : <p>No explanation is available for this question.</p>
+                    : <p>{question.rationale || 'No explanation is available for this question.'}</p>}
+            </section>
+          )}
+        </div>
+        <footer className="question-review-footer">
+          <button className="button button-outline" aria-expanded={showExplanation} onClick={toggleExplanation} disabled={explanationLoading}>
+            {showExplanation ? 'Hide explanation' : 'Explanation'}
+          </button>
+          <div>
+            <button className="button button-outline" disabled={!canGoPrevious} onClick={onPrevious}>Previous</button>
+            <button className="button" disabled={!canGoNext} onClick={onNext}>Next</button>
+          </div>
+        </footer>
+      </section>
+    </div>
   );
 }
 
@@ -751,26 +1123,5 @@ function ReadingQuestion({ question }) {
         ? <><p className="notes-intro">While researching a topic, a student has taken the following notes:</p><ul>{question.notes.map((note, index) => <li key={index}>{note}</li>)}</ul></>
         : <p className="passage"><QuestionText text={question.passage || ''} /></p>}
     </div>
-  );
-}
-
-function ReviewCard({ item, index, section, mathImages, mathExplanations }) {
-  const { question, answer, correct, moduleIndex } = item;
-  const image = mathImages?.[question.id];
-  const explanation = mathExplanations?.[question.id]?.explanation;
-  return (
-    <article className="review-card">
-      <header><span className="review-number">{String(index).padStart(2, '0')}</span><span className={`difficulty-pill ${question.difficulty.toLowerCase()}`}>{question.difficulty}</span><span className="review-skill">{question.skill}</span><span className={`result-pill ${correct ? 'correct' : 'incorrect'}`}>{answer === null || answer === '' ? 'Unanswered' : correct ? 'Correct' : 'Incorrect'}</span></header>
-      <div className="review-content">
-        {section === 'math'
-          ? <QuestionImage src={image?.question} alt="Math question" />
-          : <ReadingQuestion question={question} />}
-        {section !== 'math' && <><p className="review-prompt">{question.goal ? `${question.goal} ` : ''}{question.prompt}</p><div className="review-choices">{LETTERS.map((letter) => <p className={`${letter === question.answer ? 'answer-correct' : ''} ${answer === letter && !correct ? 'answer-wrong' : ''}`} key={letter}><b>{letter}.</b> {question.choices[letter]}{letter === question.answer ? ' · Correct answer' : ''}{answer === letter && !correct ? ' · Your answer' : ''}</p>)}</div></>}
-        {section === 'math' && question.type === 'mc' && <div className="review-choices math-choices">{LETTERS.map((letter) => <div className={`${letter === question.answer ? 'answer-correct' : ''} ${answer === letter && !correct ? 'answer-wrong' : ''}`} key={letter}><b>{letter}.</b><QuestionImage src={image?.choices?.[letter]} alt={`Choice ${letter}`} />{letter === question.answer ? ' Correct' : ''}{answer === letter && !correct ? ' Your answer' : ''}</div>)}</div>}
-        {section === 'math' && question.type === 'fr' && <p className="review-prompt">Your answer: <strong>{answer || 'No answer'}</strong> · Accepted: {(question.answers || []).join(', ')}</p>}
-        <p className="explanation"><strong>Explanation</strong>{section === 'math' ? <QuestionImage src={explanation} alt="Math explanation" /> : <span>{question.rationale}</span>}</p>
-        {moduleIndex > 0 && <span className="module-label">Module {moduleIndex + 1}</span>}
-      </div>
-    </article>
   );
 }
