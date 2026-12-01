@@ -77,6 +77,7 @@ function makeModule(questions, name) {
     answers: Array(questions.length).fill(null),
     checked: Array(questions.length).fill(false),
     flags: Array(questions.length).fill(false),
+    eliminated: questions.map(() => []),
     seconds: questions.length * MODULE_SECONDS,
   };
 }
@@ -322,6 +323,19 @@ export default function App() {
     return { ...module, answers };
   });
 
+  const toggleElimination = (letter) => updateModule((module) => {
+    const eliminated = module.eliminated.map((letters) => [...letters]);
+    const current = eliminated[questionIndex] ?? [];
+    eliminated[questionIndex] = current.includes(letter)
+      ? current.filter((item) => item !== letter)
+      : [...current, letter];
+    const answers = [...module.answers];
+    if (eliminated[questionIndex].includes(letter) && answers[questionIndex] === letter) {
+      answers[questionIndex] = null;
+    }
+    return { ...module, eliminated, answers };
+  });
+
   const toggleFlag = () => updateModule((module) => {
     const flags = [...module.flags];
     flags[questionIndex] = !flags[questionIndex];
@@ -460,21 +474,55 @@ export default function App() {
               currentQuestion.type === 'fr'
                 ? <label className="answer-label">Your answer<input className="free-response" value={currentAnswer ?? ''} disabled={currentChecked} onChange={(event) => setAnswer(event.target.value || null)} placeholder="Enter a number or fraction" /></label>
                 : <div className="answer-options" role="radiogroup" aria-label="Answer choices">
-                  {LETTERS.map((letter) => (
-                    <button className={`answer-option ${currentAnswer === letter ? 'selected' : ''} ${currentChecked && letter === currentQuestion.answer ? 'correct-option' : ''} ${currentChecked && currentAnswer === letter && !correctNow ? 'incorrect-option' : ''}`} key={letter} onClick={() => !currentChecked && setAnswer(letter)}>
-                      <b>{letter}</b><QuestionImage src={currentQuestion.images?.choices?.[letter]} alt={`Choice ${letter}`} />
-                    </button>
-                  ))}
+                  {LETTERS.map((letter) => {
+                    const eliminated = currentModule.eliminated[questionIndex]?.includes(letter);
+                    return (
+                      <div className="answer-choice-row" key={letter}>
+                        <button
+                          className={`answer-option ${currentAnswer === letter ? 'selected' : ''} ${eliminated ? 'eliminated' : ''} ${currentChecked && letter === currentQuestion.answer ? 'correct-option' : ''} ${currentChecked && currentAnswer === letter && !correctNow ? 'incorrect-option' : ''}`}
+                          onClick={() => !currentChecked && !eliminated && setAnswer(letter)}
+                        >
+                          <b>{letter}</b><span className="choice-content"><QuestionImage src={currentQuestion.images?.choices?.[letter]} alt={`Choice ${letter}`} /></span>
+                        </button>
+                        <button
+                          className={`eliminate-button ${eliminated ? 'undo' : ''}`}
+                          type="button"
+                          aria-label={`${eliminated ? 'Undo elimination of' : 'Eliminate'} option ${letter}`}
+                          title={`${eliminated ? 'Undo' : 'Eliminate'} option ${letter}`}
+                          onClick={() => toggleElimination(letter)}
+                        >
+                          {eliminated ? 'Undo' : '×'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
             ) : (
               <>
                 <h1 className="prompt">{currentQuestion.goal ? `${currentQuestion.goal} ` : ''}{currentQuestion.prompt}</h1>
                 <div className="answer-options" role="radiogroup" aria-label="Answer choices">
-                  {LETTERS.map((letter) => (
-                    <button className={`answer-option ${currentAnswer === letter ? 'selected' : ''} ${currentChecked && letter === currentQuestion.answer ? 'correct-option' : ''} ${currentChecked && currentAnswer === letter && !correctNow ? 'incorrect-option' : ''}`} key={letter} onClick={() => !currentChecked && setAnswer(letter)}>
-                      <b>{letter}</b><span>{currentQuestion.choices[letter]}</span>
-                    </button>
-                  ))}
+                  {LETTERS.map((letter) => {
+                    const eliminated = currentModule.eliminated[questionIndex]?.includes(letter);
+                    return (
+                      <div className="answer-choice-row" key={letter}>
+                        <button
+                          className={`answer-option ${currentAnswer === letter ? 'selected' : ''} ${eliminated ? 'eliminated' : ''} ${currentChecked && letter === currentQuestion.answer ? 'correct-option' : ''} ${currentChecked && currentAnswer === letter && !correctNow ? 'incorrect-option' : ''}`}
+                          onClick={() => !currentChecked && !eliminated && setAnswer(letter)}
+                        >
+                          <b>{letter}</b><span className="choice-content">{currentQuestion.choices[letter]}</span>
+                        </button>
+                        <button
+                          className={`eliminate-button ${eliminated ? 'undo' : ''}`}
+                          type="button"
+                          aria-label={`${eliminated ? 'Undo elimination of' : 'Eliminate'} option ${letter}`}
+                          title={`${eliminated ? 'Undo' : 'Eliminate'} option ${letter}`}
+                          onClick={() => toggleElimination(letter)}
+                        >
+                          {eliminated ? 'Undo' : '×'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -484,7 +532,29 @@ export default function App() {
         </div>
         <footer className="exam-footer">
           <span>{answeredCount} of {currentModule.questions.length} answered</span>
-          <button className="text-button" onClick={() => setShowQuestionGrid(true)}>Question list</button>
+          <div className="question-list-wrap">
+            <button
+              className="question-list-button"
+              type="button"
+              aria-expanded={showQuestionGrid}
+              aria-haspopup="dialog"
+              onClick={() => setShowQuestionGrid((visible) => !visible)}
+            >
+              <span>Question {questionIndex + 1} of {currentModule.questions.length}</span>
+            </button>
+            {showQuestionGrid && (
+              <section className="question-list-dropdown" role="dialog" aria-label="Question list">
+                <header><h2>{currentModule.name || 'Practice'} questions</h2></header>
+                <p className="grid-legend"><span className="legend-dot answered" /> Answered <span className="legend-dot" /> Not answered <span className="legend-flag">★</span> Review</p>
+                <div className="question-grid">{currentModule.questions.map((question, index) => (
+                  <button key={question.id} className={`grid-question ${currentModule.answers[index] !== null ? 'answered' : ''} ${index === questionIndex ? 'current' : ''}`} aria-label={`Question ${index + 1}${currentModule.answers[index] !== null ? ', answered' : ', not answered'}${currentModule.flags[index] ? ', marked for review' : ''}`} onClick={() => {
+                    setQuestionIndex(index);
+                    setShowQuestionGrid(false);
+                  }}>{index + 1}{currentModule.flags[index] && <span>★</span>}</button>
+                ))}</div>
+              </section>
+            )}
+          </div>
           <div className="footer-actions">
             <button className="button button-outline" disabled={questionIndex === 0} onClick={() => setQuestionIndex((index) => index - 1)}>Back</button>
             {questionIndex < currentModule.questions.length - 1
@@ -492,20 +562,6 @@ export default function App() {
               : <button className="button" onClick={submitCurrentModule}>{mode === 'adaptive' && quiz.moduleIndex === 0 ? 'Submit module' : 'Finish quiz'}</button>}
           </div>
         </footer>
-        {showQuestionGrid && <div className="question-grid-overlay" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setShowQuestionGrid(false);
-        }}>
-          <section className="question-grid-dialog" role="dialog" aria-modal="true" aria-label="Question list">
-            <header><h2>{currentModule.name || 'Practice'} questions</h2><button className="button button-outline" onClick={() => setShowQuestionGrid(false)}>Close</button></header>
-            <p className="grid-legend"><span className="legend-dot answered" /> Answered <span className="legend-dot" /> Not answered <span className="legend-flag">★</span> Review</p>
-            <div className="question-grid">{currentModule.questions.map((question, index) => (
-              <button key={question.id} className={`grid-question ${currentModule.answers[index] !== null ? 'answered' : ''} ${index === questionIndex ? 'current' : ''}`} aria-label={`Question ${index + 1}${currentModule.answers[index] !== null ? ', answered' : ', not answered'}${currentModule.flags[index] ? ', marked for review' : ''}`} onClick={() => {
-                setQuestionIndex(index);
-                setShowQuestionGrid(false);
-              }}>{index + 1}{currentModule.flags[index] && <span>★</span>}</button>
-            ))}</div>
-          </section>
-        </div>}
         {confirmation && <ConfirmationDialog
           title={confirmation.title}
           message={confirmation.message}
